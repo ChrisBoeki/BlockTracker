@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Block Tracker</title>
+<style>
+  :root { --bg:#f5f6fa; --card:#fff; --ink:#1f2430; --mut:#6b7280; --line:#e5e7eb; --brand:#4f46e5; --danger:#ef4444; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--ink); }
+  .wrap { max-width:960px; margin:0 auto; padding:20px; }
+  header { display:flex; flex-wrap:wrap; gap:10px; justify-content:space-between; align-items:center; margin-bottom:20px; }
+  h1 { font-size:1.4rem; margin:0; }
+  .sub { color:var(--mut); font-size:.85rem; margin:2px 0 0; }
+  .tabs { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:16px; }
+  .tab { padding:8px 14px; border:1px solid var(--line); background:var(--card); border-radius:8px; cursor:pointer; font-size:.9rem; }
+  .tab.active { background:var(--brand); color:#fff; border-color:var(--brand); }
+  .grid { display:grid; gap:16px; }
+  @media(min-width:800px){ .grid.two { grid-template-columns:1fr 1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:16px; }
+  .card h2 { font-size:1rem; margin:0 0 12px; }
+  label { display:block; font-size:.75rem; color:var(--mut); margin-bottom:4px; }
+  input, select { width:100%; padding:8px; border:1px solid var(--line); border-radius:8px; font-size:.9rem; margin-bottom:10px; background:#fff; }
+  .row { display:flex; gap:10px; align-items:flex-end; flex-wrap:wrap; }
+  .row > div { flex:1; min-width:130px; }
+  button { padding:8px 14px; border:none; border-radius:8px; background:var(--brand); color:#fff; cursor:pointer; font-size:.9rem; }
+  button.ghost { background:transparent; color:var(--mut); padding:4px 8px; }
+  button.danger { background:var(--danger); }
+  button.outline { background:transparent; color:var(--ink); border:1px solid var(--line); }
+  table { width:100%; border-collapse:collapse; font-size:.9rem; }
+  td, th { padding:6px 8px; border-bottom:1px solid var(--line); text-align:left; }
+  .right { text-align:right; }
+  .sum { display:flex; justify-content:space-between; font-weight:600; padding-top:8px; }
+  .badge { display:inline-block; padding:2px 8px; border:1px solid var(--line); border-radius:999px; font-size:.75rem; margin-right:6px; background:#fff; }
+  .badge.ok { background:#ecfdf5; border-color:#a7f3d0; }
+  .badge.bad { background:#fef2f2; border-color:#fecaca; }
+  .timer { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  .mono { font-family:ui-monospace,Consolas,monospace; font-size:1.6rem; font-weight:600; margin-left:auto; }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--brand); animation:pulse 1s infinite alternate; }
+  @keyframes pulse { to { opacity:.3; } }
+  .entry { display:flex; gap:10px; align-items:center; padding:8px 0; border-bottom:1px solid var(--line); font-size:.9rem; }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>⏱️ Block Tracker</h1>
+      <p class="sub">Rückwirkende Blockerfassung in 0,5/1-h-Blöcken · Daten bleiben lokal im Browser</p>
+    </div>
+  </header>
+
+  <div class="tabs" id="tabs">
+    <button class="tab active" data-view="day">Tag</button>
+    <button class="tab" data-view="report">Monatsbericht</button>
+    <button class="tab" data-view="analytics">Auswertung</button>
+    <button class="tab" data-view="master">Stammdaten</button>
+  </div>
+
+  <div id="view-day"></div>
+  <div id="view-report" class="hidden"></div>
+  <div id="view-analytics" class="hidden"></div>
+  <div id="view-master" class="hidden"></div>
+</div>
+
+<script>
+"use strict";
+// Block Tracker - static time tracking app for internal project controlling.
+// Single file, no build step, data in localStorage only.
+// Code and comments in English, UI labels in German (see project spec).
+
+const STORE_KEY = "block-tracker-v2";
+
+// ---------------- Domain ----------------
+const defaults = () => ({
+  costCenters: [
+    { id: "k1", number: "4711", name: "Entwicklung", active: true },
+    { id: "k2", number: "4712", name: "Verwaltung", active: true },
+  ],
+  projects: [
+    { id: "p1", name: "Projekt A", costCenterId: "k1", archived: false },
+    { id: "p2", name: "Projekt B", costCenterId: "k1", archived: false },
+    { id: "p3", name: "Sonstiges", costCenterId: "k2", archived: false },
+  ],
+  entries: [],
+  lockedMonths: [],   // "YYYY-MM", locked after monthly report
+  runningTimer: null,  // { projectId, startedAt, note } - start time stored, not elapsed
+});
+
+function loadStore() {
+  try {
+    const s = JSON.parse(localStorage.getItem(STORE_KEY));
+    if (s && Array.isArray(s.projects)) return { ...defaults(), ...s };
+  } catch (e) { /* fall through to defaults */ }
+  return defaults();
+}
+let store = loadStore();
+const save = () => localStorage.setItem(STORE_KEY, JSON.stringify(store));
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2));
+const todayStr = () => new Date().toISOString().slice(0, 10);
+const monthKey = (iso) => iso.slice(0, 7);
+const fmtDE = (iso) => iso.split("-").reverse().join(".");
+const fmtNum = (n) => n.toLocaleString("de-DE", { maximumFractionDigits: 1 });
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// Round to 0.5h blocks, minimum 0.5h (per spec).
+const roundToBlocks = (h) => Math.max(0.5, Math.round(h * 2) / 2);
+const activeProjects = () => store.projects.filter((p) => !p.archived);
+const projectById = (id) => store.projects.find((p) => p.id === id);
+const ccById = (id) => store.costCenters.find((c) => c.id === id);
+// Cost center of an entry: per-entry override wins over project default.
+const entryCC = (e) => ccById(e.overrideCostCenterId) || ccById(projectById(e.projectId)?.costCenterId);
+const isLocked = (iso) => store.lockedMonths.includes(monthKey(iso));
+
+// ---------------- Monthly report: actual sums grouped by cost center ----------------
+function buildReport(year, mon) {
+  const key = `${year}-${String(mon).padStart(2, "0")}`;
+  const groups = new Map();
+  for (const e of store.entries.filter((x) => monthKey(x.date) === key)) {
+    const cc = entryCC(e);
+    const gk = cc?.id ?? "none";
+    const g = groups.get(gk) || { cc, total: 0, projects: new Map() };
+    g.total += e.hours;
+    const pn = projectById(e.projectId)?.name ?? "?";
+    g.projects.set(pn, (g.projects.get(pn) || 0) + e.hours);
+    groups.set(gk, g);
+  }
+  const lines = [...groups.values()]
+    .sort((a, b) => (a.cc?.number || "9999").localeCompare(b.cc?.number || "9999"))
+    .map((g) => ({ cc: g.cc, total: g.total, projects: [...g.projects.entries()].sort() }));
+  return { lines, grandTotal: lines.reduce((s, l) => s + l.total, 0), count: store.entries.filter((x) => monthKey(x.date) === key).length };
+}
+
+// CSV export, SAP-friendly: Datum;Kostenstelle;Projekt;Stunden;Notiz (per spec).
+function exportCsv(year, mon) {
+  const key = `${year}-${String(mon).padStart(2, "0")}`;
+  const rows = [["Datum", "Kostenstelle", "Projekt", "Stunden", "Notiz"]];
+  for (const e of store.entries.filter((x) => monthKey(x.date) === key).sort((a, b) => a.date.localeCompare(b.date))) {
+    rows.push([fmtDE(e.date), entryCC(e)?.number || "", projectById(e.projectId)?.name || "", String(e.hours).replace(".", ","), e.note || ""]);
+  }
+  const csv = "\ufeff" + rows.map((r) => r.map((c) => `"${c.replace(/"/g, '""')}"`).join(";")).join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `zeiten-${key}.csv`;
+  a.click();
+}
+
+// ---------------- Rendering ----------------
+const $ = (id) => document.getElementById(id);
+
+function projectOptions(sel, filterFn) {
+  return activeProjects().map((p) =>
+    `<option value="${p.id}" ${p.id === sel ? "selected" : ""}>${esc(p.name)}</option>`).join("");
+}
+
+function renderDay() {
+  const dayForm = $("view-day");
+  const rt = store.runningTimer;
+  dayForm.innerHTML = `
+    ${rt ? `
+    <div class="card" style="border:2px solid var(--brand)">
+      <div class="timer">
+        <span class="dot"></span>
+        <strong>${esc(projectById(rt.projectId)?.name || "?")}</strong>
+        ${rt.note ? `<span class="sub">· ${esc(rt.note)}</span>` : ""}
+        <span class="mono" id="elapsed"></span>
+        <button class="danger" onclick="stopTimer(false)">Stop & buchen</button>
+        <button class="ghost" onclick="stopTimer(true)">Verwerfen</button>
+      </div>
+    </div>` : `
+    <div class="card">
+      <div class="row">
+        <div>
+          <label>Projekt</label>
+          <select id="t-project">${projectOptions(activeProjects()[0]?.id)}</select>
+        </div>
+        <div>
+          <label>Aufgabe (optional)</label>
+          <input id="t-note" placeholder="z. B. Review, Support">
+        </div>
+        <div><button style="margin-bottom:10px" onclick="startTimer()">▶ Start</button></div>
+      </div>
+    </div>`}
+    <div class="grid two">
+      <div class="card">
+        <h2>Block nachtragen</h2>
+        <div id="lock-warn"></div>
+        <label>Datum</label><input type="date" id="e-date" value="${state.date}" onchange="state.date=this.value;renderDay()">
+        <label>Stunden</label>
+        <select id="e-hours">${[0.5,1,1.5,2,2.5,3,4,6,8].map((b) => `<option value="${b}">${fmtNum(b)} h</option>`).join("")}</select>
+        <label>Projekt</label>
+        <select id="e-project">${projectOptions(activeProjects()[0]?.id)}</select>
+        <label>Notiz (optional)</label>
+        <input id="e-note" placeholder="z. B. Meetings, Review">
+        <button style="width:100%" onclick="addEntry()">Eintrag hinzufügen</button>
+      </div>
+      <div class="card">
+        <h2>Einträge · ${fmtDE(state.date)}</h2>
+        <div id="day-list"></div>
+        <div class="sum"><span>Summe</span><span id="day-sum"></span></div>
+      </div>
+    </div>`;
+  renderDayList();
+  if (rt) tickElapsed();
+  $("lock-warn").innerHTML = isLocked(state.date)
+    ? `<p class="badge bad">Dieser Monat ist gesperrt (Monatsbericht abgeschlossen). Keine Änderungen möglich.</p>` : "";
+  // Disable manual form in locked months.
+  ["e-date","e-hours","e-project","e-note"].forEach((id) => { if ($(id)) $(id).disabled = isLocked(state.date); });
+}
+
+function renderDayList() {
+  const list = $("day-list");
+  if (!list) return;
+  const rows = store.entries.filter((e) => e.date === state.date);
+  list.innerHTML = rows.map((e) => `
+    <div class="entry">
+      <strong style="width:64px">${fmtNum(e.hours)} h</strong>
+      <span style="flex:1">${esc(projectById(e.projectId)?.name || "?")}${e.note ? ` <span style="color:var(--mut)">· ${esc(e.note)}</span>` : ""}</span>
+      ${isLocked(state.date) ? "" : `<button class="ghost" onclick="delEntry('${e.id}')">✕</button>`}
+    </div>`).join("") || `<p style="color:var(--mut);text-align:center;padding:16px 0">Noch keine Einträge an diesem Tag.</p>`;
+  $("day-sum").textContent = fmtNum(rows.reduce((s, e) => s + e.hours, 0)) + " h";
+}
+
+function renderReport() {
+  const [y, m] = state.reportMonth.split("-").map(Number);
+  const rep = buildReport(y, m);
+  const thisMonth = new Date().toISOString().slice(0, 7);
+  const locked = store.lockedMonths.includes(state.reportMonth);
+  $("view-report").innerHTML = `
+    <div class="row" style="margin-bottom:16px">
+      <div style="max-width:180px"><input type="month" value="${state.reportMonth}" onchange="state.reportMonth=this.value;renderReport()"></div>
+      <span class="badge">Gesamt: ${fmtNum(rep.grandTotal)} h</span>
+      <span class="badge">${rep.count} Einträge</span>
+      <span class="badge ${locked ? "bad" : "ok"}">${locked ? "Monat gesperrt" : "offen"}</span>
+      <div style="margin-left:auto">
+        <button class="outline" onclick="exportCsv(${y},${m})">CSV exportieren</button>
+        ${!locked && state.reportMonth !== thisMonth && rep.count > 0 ? `<button onclick="lockMonth()">Monat abschließen & sperren</button>` : ""}
+      </div>
+    </div>
+    <div class="card">
+      <h2>Monatsbericht: Ist-Summen nach Kostenstelle</h2>
+      ${rep.lines.length === 0 ? `<p style="color:var(--mut);text-align:center;padding:16px 0">Keine Einträge in diesem Monat.</p>` :
+        rep.lines.map((l) => `
+          <div class="sum"><span>KST ${esc(l.cc?.number ?? "—")} ${esc(l.cc?.name ?? "(ohne Kostenstelle)")}</span><span>${fmtNum(l.total)} h</span></div>
+          <table>${l.projects.map(([pn, h]) => `<tr><td style="padding-left:24px;color:var(--mut)">${esc(pn)}</td><td class="right">${fmtNum(h)} h</td></tr>`).join("")}</table>
+        `).join("") + `<div class="sum" style="border-top:1px solid var(--line);margin-top:8px"><span>Gesamtsumme</span><span>${fmtNum(rep.grandTotal)} h</span></div>`}
+    </div>`;
+}
+
+function renderAnalytics() {
+  const perDay = new Map(), perProject = new Map();
+  for (const e of store.entries) {
+    perDay.set(e.date, (perDay.get(e.date) || 0) + e.hours);
+    perProject.set(e.projectId, (perProject.get(e.projectId) || 0) + e.hours);
+  }
+  const days = [...perDay.entries()].sort().slice(-14);
+  const maxH = Math.max(1, ...days.map((d) => d[1]));
+  const maxP = Math.max(1, ...perProject.values());
+  $("view-analytics").innerHTML = `
+    <div class="grid two">
+      <div class="card">
+        <h2>Stunden pro Tag (letzte 14 Tage)</h2>
+        ${days.length === 0 ? `<p style="color:var(--mut);text-align:center;padding:24px 0">Noch keine Daten.</p>` :
+          `<div style="display:flex;align-items:flex-end;gap:6px;height:200px">
+            ${days.map(([d, h]) => `<div style="flex:1;text-align:center">
+              <div style="background:var(--brand);border-radius:4px 4px 0 0;height:${(h / maxH) * 170}px" title="${d}: ${fmtNum(h)} h"></div>
+              <div style="font-size:.7rem;color:var(--mut)">${d.slice(5)}</div>
+            </div>`).join("")}
+          </div>`}
+      </div>
+      <div class="card">
+        <h2>Verteilung nach Projekt</h2>
+        ${perProject.size === 0 ? `<p style="color:var(--mut);text-align:center;padding:24px 0">Noch keine Daten.</p>` :
+          [...perProject.entries()].map(([pid, h]) => `
+            <div style="display:flex;gap:10px;align-items:center;padding:6px 0">
+              <span style="width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(projectById(pid)?.name || "?")}</span>
+              <div style="flex:1;background:var(--line);border-radius:999px;height:10px">
+                <div style="background:var(--brand);border-radius:999px;height:10px;width:${(h / maxP) * 100}%"></div>
+              </div>
+              <span>${fmtNum(h)} h</span>
+            </div>`).join("")}
+      </div>
+    </div>`;
+}
+
+function renderMaster() {
+  $("view-master").innerHTML = `
+    <div class="grid two">
+      <div class="card">
+        <h2>Projekte</h2>
+        ${store.projects.map((p) => {
+          const cc = ccById(p.costCenterId);
+          const total = store.entries.filter((e) => e.projectId === p.id).reduce((s, e) => s + e.hours, 0);
+          return `<div class="entry">
+            <span style="flex:1">${esc(p.name)}${p.archived ? ` <span style="color:var(--mut)">(archiviert)</span>` : ""}</span>
+            ${cc ? `<span class="badge">KST ${esc(cc.number)}</span>` : `<span class="badge bad">ohne KST</span>`}
+            <span class="badge">${fmtNum(total)} h</span>
+            <button class="ghost" onclick="archiveProject('${p.id}')">${p.archived ? "aktivieren" : "archivieren"}</button>
+          </div>`;
+        }).join("")}
+        ${store.costCenters.filter((c) => c.active).length ? `
+        <div class="row" style="margin-top:12px">
+          <div><input id="np-name" placeholder="Neues Projekt"></div>
+          <div style="max-width:160px"><select id="np-cc">${store.costCenters.filter((c) => c.active).map((c) => `<option value="${c.id}">KST ${esc(c.number)}</option>`).join("")}</select></div>
+          <div><button onclick="addProject()">Hinzufügen</button></div>
+        </div>` : `<p class="sub">Bitte zuerst eine Kostenstelle anlegen.</p>`}
+      </div>
+      <div class="card">
+        <h2>Kostenstellen (CO-Nummern)</h2>
+        ${store.costCenters.map((c) => `
+          <div class="entry">
+            <span class="badge">${esc(c.number)}</span>
+            <span style="flex:1">${esc(c.name)}</span>
+            <span class="badge ${c.active ? "ok" : "bad"}">${c.active ? "aktiv" : "inaktiv"}</span>
+            <button class="ghost" onclick="toggleCC('${c.id}')">${c.active ? "deaktivieren" : "aktivieren"}</button>
+          </div>`).join("")}
+        <div class="row" style="margin-top:12px">
+          <div style="max-width:140px"><input id="nc-number" placeholder="Nummer (z. B. 4711)"></div>
+          <div><input id="nc-name" placeholder="Name"></div>
+          <div><button onclick="addCC()">Hinzufügen</button></div>
+        </div>
+        <p class="sub">Nummern 1:1 an das CO-System angleichen (siehe Spec).</p>
+      </div>
+    </div>`;
+}
+
+// ---------------- Actions ----------------
+const state = { date: todayStr(), reportMonth: prevMonth() };
+function prevMonth() {
+  const d = new Date(); d.setMonth(d.getMonth() - 1);
+  return d.toISOString().slice(0, 7);
+}
+
+function startTimer() {
+  const projectId = $("t-project").value;
+  store.runningTimer = { projectId, startedAt: Date.now(), note: $("t-note").value.trim() };
+  save(); renderDay();
+}
+function stopTimer(discard) {
+  const rt = store.runningTimer;
+  if (!rt) return;
+  if (!discard && !isLocked(todayStr())) {
+    // Round to blocks and book as entry for today.
+    const hours = roundToBlocks((Date.now() - rt.startedAt) / 3600000);
+    store.entries.push({ id: uid(), date: todayStr(), projectId: rt.projectId, hours, note: rt.note, overrideCostCenterId: null });
+  }
+  store.runningTimer = null;
+  save(); renderDay();
+}
+function tickElapsed() {
+  if (!store.runningTimer) return;
+  const ms = Date.now() - store.runningTimer.startedAt;
+  const hh = String(Math.floor(ms / 3600000)).padStart(2, "0");
+  const mm = String(Math.floor((ms % 3600000) / 60000)).padStart(2, "0");
+  const ss = String(Math.floor((ms % 60000) / 1000)).padStart(2, "0");
+  const el = $("elapsed");
+  if (el) el.textContent = `${hh}:${mm}:${ss}`;
+  setTimeout(tickElapsed, 1000);
+}
+function addEntry() {
+  if (isLocked(state.date)) return;
+  const projectId = $("e-project").value;
+  const hours = parseFloat($("e-hours").value);
+  if (!projectId || !hours) return;
+  store.entries.push({ id: uid(), date: state.date, projectId, hours, note: $("e-note").value.trim(), overrideCostCenterId: null });
+  save(); renderDay();
+}
+function delEntry(id) {
+  store.entries = store.entries.filter((e) => e.id !== id);
+  save(); renderDay();
+}
+function lockMonth() {
+  if (!store.lockedMonths.includes(state.reportMonth)) store.lockedMonths.push(state.reportMonth);
+  save(); renderReport(); renderDay();
+}
+function addProject() {
+  const name = $("np-name").value.trim();
+  if (!name) return;
+  store.projects.push({ id: uid(), name, costCenterId: $("np-cc").value, archived: false });
+  save(); renderMaster();
+}
+function archiveProject(id) {
+  const p = projectById(id); if (p) p.archived = !p.archived;
+  save(); renderMaster();
+}
+function addCC() {
+  const number = $("nc-number").value.trim(), name = $("nc-name").value.trim();
+  if (!number || !name) return;
+  store.costCenters.push({ id: uid(), number, name, active: true });
+  save(); renderMaster();
+}
+function toggleCC(id) {
+  const c = ccById(id); if (c) c.active = !c.active;
+  save(); renderMaster();
+}
+
+// ---------------- Tabs ----------------
+document.getElementById("tabs").addEventListener("click", (ev) => {
+  const v = ev.target.dataset.view;
+  if (!v) return;
+  document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t === ev.target));
+  ["day", "report", "analytics", "master"].forEach((name) => $("view-" + name).classList.toggle("hidden", name !== v));
+  if (v === "day") renderDay();
+  if (v === "report") renderReport();
+  if (v === "analytics") renderAnalytics();
+  if (v === "master") renderMaster();
+});
+
+renderDay();
+</script>
+</body>
+</html>
