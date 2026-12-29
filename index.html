@@ -23,6 +23,10 @@
   input, select { width:100%; padding:8px; border:1px solid var(--line); border-radius:8px; font-size:.9rem; margin-bottom:10px; background:#fff; }
   .row { display:flex; gap:10px; align-items:flex-end; flex-wrap:wrap; }
   .row > div { flex:1; min-width:130px; }
+  .master-card { display:flex; flex-direction:column; }
+  .master-form { margin-top:auto; padding-top:12px; align-items:center; }
+  .master-form > div { display:flex; flex-direction:column; justify-content:center; }
+  .master-form input, .master-form select, .master-form button { height:38px; margin-bottom:0; }
   button { padding:8px 14px; border:none; border-radius:8px; background:var(--brand); color:#fff; cursor:pointer; font-size:.9rem; }
   button.ghost { background:transparent; color:var(--mut); padding:4px 8px; }
   button.danger { background:var(--danger); }
@@ -34,6 +38,9 @@
   .badge { display:inline-block; padding:2px 8px; border:1px solid var(--line); border-radius:999px; font-size:.75rem; margin-right:6px; background:#fff; }
   .badge.ok { background:#ecfdf5; border-color:#a7f3d0; }
   .badge.bad { background:#fef2f2; border-color:#fecaca; }
+  .badge.status { color:var(--ink); cursor:pointer; }
+  .archive-section h3 { font-size:.85rem; margin:16px 0 8px; }
+  .archived-name { color:var(--mut); text-decoration:line-through; }
   .timer { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
   .mono { font-family:ui-monospace,Consolas,monospace; font-size:1.6rem; font-weight:600; margin-left:auto; }
   .dot { width:10px; height:10px; border-radius:50%; background:var(--brand); animation:pulse 1s infinite alternate; }
@@ -75,13 +82,13 @@ const STORE_KEY = "block-tracker-v2";
 // ---------------- Domain ----------------
 const defaults = () => ({
   costCenters: [
-    { id: "k1", number: "4711", name: "Entwicklung", active: true },
-    { id: "k2", number: "4712", name: "Verwaltung", active: true },
+    { id: "k1", number: "4711", name: "Entwicklung", active: true, archived: false },
+    { id: "k2", number: "4712", name: "Verwaltung", active: true, archived: false },
   ],
   projects: [
-    { id: "p1", name: "Projekt A", costCenterId: "k1", archived: false },
-    { id: "p2", name: "Projekt B", costCenterId: "k1", archived: false },
-    { id: "p3", name: "Sonstiges", costCenterId: "k2", archived: false },
+    { id: "p1", name: "Projekt A", costCenterId: "k1", active: true, archived: false },
+    { id: "p2", name: "Projekt B", costCenterId: "k1", active: true, archived: false },
+    { id: "p3", name: "Sonstiges", costCenterId: "k2", active: true, archived: false },
   ],
   entries: [],
   lockedMonths: [],   // "YYYY-MM", locked after monthly report
@@ -91,7 +98,24 @@ const defaults = () => ({
 function loadStore() {
   try {
     const s = JSON.parse(localStorage.getItem(STORE_KEY));
-    if (s && Array.isArray(s.projects)) return { ...defaults(), ...s };
+    if (s && Array.isArray(s.projects)) {
+      const base = defaults();
+      const storedCostCenters = Array.isArray(s.costCenters) ? s.costCenters : base.costCenters;
+      return {
+        ...base,
+        ...s,
+        projects: s.projects.map((p) => ({
+          ...p,
+          active: p.active ?? true,
+          archived: p.archived ?? false,
+        })),
+        costCenters: storedCostCenters.map((c) => ({
+          ...c,
+          active: c.active ?? true,
+          archived: c.archived ?? false,
+        })),
+      };
+    }
   } catch (e) { /* fall through to defaults */ }
   return defaults();
 }
@@ -105,7 +129,9 @@ const fmtNum = (n) => n.toLocaleString("de-DE", { maximumFractionDigits: 1 });
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 // Round to 0.5h blocks, minimum 0.5h (per spec).
 const roundToBlocks = (h) => Math.max(0.5, Math.round(h * 2) / 2);
-const activeProjects = () => store.projects.filter((p) => !p.archived);
+// Only active, non-archived records are available for new selections.
+const activeProjects = () => store.projects.filter((p) => p.active === true && p.archived === false);
+const selectableCostCenters = () => store.costCenters.filter((c) => c.active === true && c.archived === false);
 const projectById = (id) => store.projects.find((p) => p.id === id);
 const ccById = (id) => store.costCenters.find((c) => c.id === id);
 // Cost center of an entry: per-entry override wins over project default.
@@ -121,13 +147,22 @@ function buildReport(year, mon) {
     const gk = cc?.id ?? "none";
     const g = groups.get(gk) || { cc, total: 0, projects: new Map() };
     g.total += e.hours;
-    const pn = projectById(e.projectId)?.name ?? "?";
-    g.projects.set(pn, (g.projects.get(pn) || 0) + e.hours);
+    const projectId = e.projectId;
+    const pn = projectById(projectId)?.name ?? "?";
+    const project = g.projects.get(projectId) || { name: pn, hours: 0 };
+    project.hours += e.hours;
+    g.projects.set(projectId, project);
     groups.set(gk, g);
   }
   const lines = [...groups.values()]
     .sort((a, b) => (a.cc?.number || "9999").localeCompare(b.cc?.number || "9999"))
-    .map((g) => ({ cc: g.cc, total: g.total, projects: [...g.projects.entries()].sort() }));
+    .map((g) => ({
+      cc: g.cc,
+      total: g.total,
+      projects: [...g.projects.values()]
+        .map((p) => [p.name, p.hours])
+        .sort((a, b) => a[0].localeCompare(b[0], "de-DE")),
+    }));
   return { lines, grandTotal: lines.reduce((s, l) => s + l.total, 0), count: store.entries.filter((x) => monthKey(x.date) === key).length };
 }
 
@@ -148,7 +183,7 @@ function exportCsv(year, mon) {
 // ---------------- Rendering ----------------
 const $ = (id) => document.getElementById(id);
 
-function projectOptions(sel, filterFn) {
+function projectOptions(sel) {
   return activeProjects().map((p) =>
     `<option value="${p.id}" ${p.id === sel ? "selected" : ""}>${esc(p.name)}</option>`).join("");
 }
@@ -284,42 +319,67 @@ function renderAnalytics() {
 }
 
 function renderMaster() {
+  const visibleProjects = store.projects.filter((p) => !p.archived);
+  const archivedProjects = store.projects.filter((p) => p.archived);
+  const visibleCostCenters = store.costCenters.filter((c) => !c.archived);
+  const archivedCostCenters = store.costCenters.filter((c) => c.archived);
+  const costCenterOptions = selectableCostCenters();
   $("view-master").innerHTML = `
     <div class="grid two">
-      <div class="card">
+      <div class="card master-card">
         <h2>Projekte</h2>
-        ${store.projects.map((p) => {
+        ${visibleProjects.map((p) => {
           const cc = ccById(p.costCenterId);
           const total = store.entries.filter((e) => e.projectId === p.id).reduce((s, e) => s + e.hours, 0);
+          const active = p.active === true;
           return `<div class="entry">
-            <span style="flex:1">${esc(p.name)}${p.archived ? ` <span style="color:var(--mut)">(archiviert)</span>` : ""}</span>
+            <span style="flex:1">${esc(p.name)}</span>
             ${cc ? `<span class="badge">KST ${esc(cc.number)}</span>` : `<span class="badge bad">ohne KST</span>`}
+            <button type="button" class="badge status ${active ? "ok" : "bad"}" onclick="toggleProject('${p.id}')" title="Status ändern">${active ? "aktiv" : "inaktiv"}</button>
             <span class="badge">${fmtNum(total)} h</span>
-            <button class="ghost" onclick="archiveProject('${p.id}')">${p.archived ? "aktivieren" : "archivieren"}</button>
+            <button class="ghost" onclick="archiveProject('${p.id}')">archivieren</button>
           </div>`;
         }).join("")}
-        ${store.costCenters.filter((c) => c.active).length ? `
-        <div class="row" style="margin-top:12px">
+        <div class="archive-section">
+          <h3>Archiv</h3>
+          ${archivedProjects.length ? archivedProjects.map((p) => `
+            <div class="entry">
+              <span class="archived-name" style="flex:1">${esc(p.name)}</span>
+              <button class="ghost" onclick="restoreProject('${p.id}')">wiederherstellen</button>
+            </div>`).join("") : `<p class="sub">Keine archivierten Projekte.</p>`}
+        </div>
+        ${costCenterOptions.length ? `
+        <div class="row master-form">
           <div><input id="np-name" placeholder="Neues Projekt"></div>
-          <div style="max-width:160px"><select id="np-cc">${store.costCenters.filter((c) => c.active).map((c) => `<option value="${c.id}">KST ${esc(c.number)}</option>`).join("")}</select></div>
+          <div style="max-width:160px"><select id="np-cc">${costCenterOptions.map((c) => `<option value="${c.id}">KST ${esc(c.number)}</option>`).join("")}</select></div>
           <div><button onclick="addProject()">Hinzufügen</button></div>
-        </div>` : `<p class="sub">Bitte zuerst eine Kostenstelle anlegen.</p>`}
+        </div>` : `<p class="sub">Bitte zuerst eine aktive Kostenstelle anlegen.</p>`}
       </div>
-      <div class="card">
+      <div class="card master-card">
         <h2>Kostenstellen (CO-Nummern)</h2>
-        ${store.costCenters.map((c) => `
+        ${visibleCostCenters.map((c) => `
           <div class="entry">
             <span class="badge">${esc(c.number)}</span>
             <span style="flex:1">${esc(c.name)}</span>
-            <span class="badge ${c.active ? "ok" : "bad"}">${c.active ? "aktiv" : "inaktiv"}</span>
-            <button class="ghost" onclick="toggleCC('${c.id}')">${c.active ? "deaktivieren" : "aktivieren"}</button>
+            <span class="badge ${c.active === true ? "ok" : "bad"}">${c.active === true ? "aktiv" : "inaktiv"}</span>
+            <button class="ghost" onclick="toggleCC('${c.id}')">${c.active === true ? "deaktivieren" : "aktivieren"}</button>
+            <button class="ghost" onclick="archiveCC('${c.id}')">archivieren</button>
           </div>`).join("")}
-        <div class="row" style="margin-top:12px">
+        <div class="archive-section">
+          <h3>Archiv</h3>
+          ${archivedCostCenters.length ? archivedCostCenters.map((c) => `
+            <div class="entry">
+              <span class="badge">${esc(c.number)}</span>
+              <span class="archived-name" style="flex:1">${esc(c.name)}</span>
+              <button class="ghost" onclick="restoreCC('${c.id}')">wiederherstellen</button>
+            </div>`).join("") : `<p class="sub">Keine archivierten Kostenstellen.</p>`}
+        </div>
+        <p class="sub">Nummern 1:1 an das CO-System angleichen (siehe Spec).</p>
+        <div class="row master-form">
           <div style="max-width:140px"><input id="nc-number" placeholder="Nummer (z. B. 4711)"></div>
           <div><input id="nc-name" placeholder="Name"></div>
           <div><button onclick="addCC()">Hinzufügen</button></div>
         </div>
-        <p class="sub">Nummern 1:1 an das CO-System angleichen (siehe Spec).</p>
       </div>
     </div>`;
 }
@@ -332,17 +392,23 @@ function prevMonth() {
 }
 
 function startTimer() {
-  const projectId = $("t-project").value;
-  store.runningTimer = { projectId, startedAt: Date.now(), note: $("t-note").value.trim() };
+  const project = activeProjects().find((p) => p.id === $("t-project")?.value);
+  if (!project) return;
+  store.runningTimer = { projectId: project.id, startedAt: Date.now(), note: $("t-note").value.trim() };
   save(); renderDay();
 }
 function stopTimer(discard) {
   const rt = store.runningTimer;
   if (!rt) return;
   if (!discard && !isLocked(todayStr())) {
+    const project = activeProjects().find((p) => p.id === rt.projectId);
+    if (!project) {
+      alert("Das Projekt ist deaktiviert oder archiviert. Bitte reaktivieren Sie es vor dem Buchen.");
+      return;
+    }
     // Round to blocks and book as entry for today.
     const hours = roundToBlocks((Date.now() - rt.startedAt) / 3600000);
-    store.entries.push({ id: uid(), date: todayStr(), projectId: rt.projectId, hours, note: rt.note, overrideCostCenterId: null });
+    store.entries.push({ id: uid(), date: todayStr(), projectId: project.id, hours, note: rt.note, overrideCostCenterId: null });
   }
   store.runningTimer = null;
   save(); renderDay();
@@ -359,10 +425,10 @@ function tickElapsed() {
 }
 function addEntry() {
   if (isLocked(state.date)) return;
-  const projectId = $("e-project").value;
+  const project = activeProjects().find((p) => p.id === $("e-project")?.value);
   const hours = parseFloat($("e-hours").value);
-  if (!projectId || !hours) return;
-  store.entries.push({ id: uid(), date: state.date, projectId, hours, note: $("e-note").value.trim(), overrideCostCenterId: null });
+  if (!project || !hours) return;
+  store.entries.push({ id: uid(), date: state.date, projectId: project.id, hours, note: $("e-note").value.trim(), overrideCostCenterId: null });
   save(); renderDay();
 }
 function delEntry(id) {
@@ -376,21 +442,74 @@ function lockMonth() {
 function addProject() {
   const name = $("np-name").value.trim();
   if (!name) return;
-  store.projects.push({ id: uid(), name, costCenterId: $("np-cc").value, archived: false });
+  const duplicate = store.projects.some((p) => !p.archived &&
+    String(p.name ?? "").trim().toLocaleLowerCase("de-DE") === name.toLocaleLowerCase("de-DE"));
+  if (duplicate) {
+    alert("Ein nicht archiviertes Projekt mit diesem Namen existiert bereits.");
+    return;
+  }
+  const costCenterId = $("np-cc")?.value;
+  if (!selectableCostCenters().some((c) => c.id === costCenterId)) return;
+  store.projects.push({ id: uid(), name, costCenterId, active: true, archived: false });
+  save(); renderMaster();
+}
+function toggleProject(id) {
+  const p = projectById(id);
+  if (!p || p.archived) return;
+  p.active = !p.active;
   save(); renderMaster();
 }
 function archiveProject(id) {
-  const p = projectById(id); if (p) p.archived = !p.archived;
+  const p = projectById(id);
+  if (!p || p.archived) return;
+  if (!confirm(`Projekt "${p.name}" archivieren? Bestehende Einträge bleiben erhalten und werden nicht gelöscht.`)) return;
+  p.active = false;
+  p.archived = true;
+  save(); renderMaster();
+}
+function restoreProject(id) {
+  const p = projectById(id);
+  if (!p || !p.archived) return;
+  // Restore as inactive so activation remains an explicit choice.
+  p.active = false;
+  p.archived = false;
   save(); renderMaster();
 }
 function addCC() {
   const number = $("nc-number").value.trim(), name = $("nc-name").value.trim();
   if (!number || !name) return;
-  store.costCenters.push({ id: uid(), number, name, active: true });
+  const duplicate = store.costCenters.some((c) => String(c.number ?? "").trim() === number);
+  if (duplicate) {
+    alert("Diese Kostenstellennummer ist bereits vergeben.");
+    return;
+  }
+  store.costCenters.push({ id: uid(), number, name, active: true, archived: false });
   save(); renderMaster();
 }
 function toggleCC(id) {
-  const c = ccById(id); if (c) c.active = !c.active;
+  const c = ccById(id);
+  if (!c || c.archived) return;
+  c.active = !c.active;
+  save(); renderMaster();
+}
+function archiveCC(id) {
+  const c = ccById(id);
+  if (!c || c.archived) return;
+  const referenced = store.projects.some((p) => !p.archived && p.costCenterId === id);
+  if (referenced) {
+    alert("Die Kostenstelle kann nicht archiviert werden, solange nicht archivierte Projekte auf sie verweisen.");
+    return;
+  }
+  c.active = false;
+  c.archived = true;
+  save(); renderMaster();
+}
+function restoreCC(id) {
+  const c = ccById(id);
+  if (!c || !c.archived) return;
+  // Restore as inactive so activation remains an explicit choice.
+  c.active = false;
+  c.archived = false;
   save(); renderMaster();
 }
 
