@@ -5,10 +5,20 @@ Single-user, single-device (workplace PC), no backend, no account.
 
 ## Features
 
-- **Live timer:** start per project with an optional task label; on stop the
-  elapsed time is rounded to 0.5 h blocks (minimum 0.5 h) and booked as an entry.
-- **Retrospective block entry:** the primary workflow - book 0.5/1 h blocks for
-  a chosen date at the end of the day (calendar as source).
+- **Live timer:** always visible on top of the week view; start per project
+  with an optional task label; on stop the elapsed time is rounded to 0.5 h
+  blocks (minimum 0.5 h) and booked as an entry.
+- **Week view:** the primary workflow - a Monday-Friday grid with one column
+  per day. Entries render as colored project bars (note as tooltip); clicking
+  a column selects the day for the quick-entry panel below the grid (project
+  and duration chips, optional note). Week navigation via arrows and a
+  "Heute" button.
+- **Day target & week totals:** days below the day target (default 8 h,
+  `DAY_TARGET_H` constant) show an amber "noch X h offen" hint; below the
+  entry panel, one badge per project shows its week total.
+- **Project colors:** each project has a distinct color from a default
+  palette (existing localStorage records are migrated automatically, new
+  projects get the first unused color), used for bars, chips and totals.
 - **Cost centers (CO-Nummern):** master data with number, name and active flag;
   every project has exactly one default cost center (1:1, no percentage splits).
 - **Monthly report:** actual sums grouped by cost center with per-project
