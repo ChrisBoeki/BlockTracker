@@ -188,7 +188,7 @@ const uid = () => (crypto.randomUUID ? crypto.randomUUID() : String(Math.random(
 // day arithmetic is safe across DST transitions. ----
 const pad2 = (n) => String(n).padStart(2, "0");
 const toISO = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
-const todayStr = () => new Date().toISOString().slice(0, 10);
+const todayStr = () => toISO(new Date());
 const monthKey = (iso) => iso.slice(0, 7);
 const fmtDE = (iso) => iso.split("-").reverse().join(".");
 const fmtNum = (n) => n.toLocaleString("de-DE", { maximumFractionDigits: 1 });
@@ -438,7 +438,8 @@ function renderWeekTotals(days) {
 function renderReport() {
   const [y, m] = state.reportMonth.split("-").map(Number);
   const rep = buildReport(y, m);
-  const thisMonth = new Date().toISOString().slice(0, 7);
+  const now = new Date();
+  const thisMonth = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}`;
   const locked = store.lockedMonths.includes(state.reportMonth);
   $("view-report").innerHTML = `
     <div class="row" style="margin-bottom:16px">
@@ -567,7 +568,7 @@ function renderMaster() {
 // ---------------- Actions ----------------
 function prevMonth() {
   const d = new Date(); d.setMonth(d.getMonth() - 1);
-  return d.toISOString().slice(0, 7);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
 }
 
 function navWeek(delta) {
@@ -652,6 +653,8 @@ function addQuickEntry() {
   save(); renderWeek();
 }
 function delEntry(id) {
+  const entry = store.entries.find((e) => e.id === id);
+  if (!entry || isLocked(entry.date)) return; // locked months are immutable
   store.entries = store.entries.filter((e) => e.id !== id);
   save(); renderWeek();
 }
